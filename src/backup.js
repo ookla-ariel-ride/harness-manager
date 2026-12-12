@@ -26,6 +26,7 @@ import {
   readRegularFileNoFollowSafe,
   parseLockOwner,
   createLockToken,
+  isMissingPathError,
   tryCreateLockFile,
   releaseFileLock,
 } from './fs-safe.js';
@@ -104,7 +105,9 @@ function yieldAsyncTick(signal = null) {
       if (signal) {
         try {
           signal.removeEventListener?.('abort', onAbort);
-        } catch {}
+        } catch {
+          // best-effort: detach the abort listener; the wait already finished
+        }
       }
       resolve();
     });
@@ -134,7 +137,9 @@ function sleepAsyncMs(ms, signal = null) {
       if (signal) {
         try {
           signal.removeEventListener?.('abort', onAbort);
-        } catch {}
+        } catch {
+          // best-effort: detach the abort listener; the wait already finished
+        }
       }
       resolve();
     }, dur);
@@ -263,7 +268,9 @@ function getAllowedBackupRoots(opts = {}) {
         if (!legacyStat.isSymbolicLink() && legacyStat.isDirectory()) {
           addRoot(legacyCfgDir);
         }
-      } catch {}
+      } catch {
+        // Missing or unreadable legacy dir: leaving it out only narrows the roots backup may read.
+      }
     }
     if (process.env.HM_CONFIG_DIR && process.env.HM_CONFIG_DIR.trim()) {
       addRoot(process.env.HM_CONFIG_DIR.trim());
@@ -532,7 +539,9 @@ export function classifyBackupTargetEligibility(filePath, opts = {}) {
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch {}
+      } catch {
+        // best-effort close of a read-only handle; the result is already decided
+      }
     }
   }
 }
@@ -609,7 +618,9 @@ function validateBackupStoreDirs(storeDir, { create = false } = {}) {
       if (!IS_WIN) {
         try {
           fs.chmodSync(dirPath, 0o700);
-        } catch {}
+        } catch {
+          // mkdirSync already applied 0o700 and umask can only narrow it, so a failed chmod never widens access.
+        }
       }
       exists = true;
     }
@@ -688,7 +699,11 @@ function tryReclaimStaleLock(storeDir, lockPath, staleLockMs) {
             fs.unlinkSync(reclaimPath);
           }
         }
-      } catch {}
+      } catch (err) {
+        if (!isMissingPathError(err)) {
+          return { ok: false, code: err?.code || 'EIO', error: `Could not reclaim stale backup lock guard: ${err?.message || err}` };
+        }
+      }
     }
     return { ok: true, reclaimed: false };
   }
@@ -973,7 +988,9 @@ async function writeFileAtomicSecureAsync(destPath, data, mode = 0o600, { before
     if (!IS_WIN) {
       try {
         await fs.promises.chmod(tmpPath, safeMode);
-      } catch {}
+      } catch {
+        // open() created the file with safeMode and umask can only narrow it, so a failed chmod never widens access.
+      }
     }
     const retryDelays = IS_WIN ? [10, 20, 40, 80] : [];
     for (let attempt = 0; ; attempt++) {
@@ -997,13 +1014,17 @@ async function writeFileAtomicSecureAsync(destPath, data, mode = 0o600, { before
     if (fh !== null) {
       try {
         await fh.close();
-      } catch {}
+      } catch {
+        // best-effort close on the error path; the original error is rethrown below
+      }
       fh = null;
     }
     if (createdTmp) {
       try {
         await fs.promises.unlink(tmpPath);
-      } catch {}
+      } catch {
+        // best-effort removal of our own temp file; the original error is rethrown below
+      }
     }
     throw err;
   }
@@ -1027,12 +1048,16 @@ function createNewFileExclusiveSecure(destPath, data, mode = 0o600) {
     let offset = 0;
     while (offset < data.length) {
       const written = fs.writeSync(fd, data, offset, data.length - offset);
-      if (written <= 0) break;
+      if (written <= 0) {
+        throw Object.assign(new Error('Short write while restoring file'), { code: 'EIO' });
+      }
       offset += written;
     }
     try {
       fs.fsyncSync(fd);
-    } catch {}
+    } catch (err) {
+      if (!UNSUPPORTED_SYNC_CODES.has(err?.code) && !(IS_WIN && err?.code === 'EPERM')) throw err;
+    }
     fs.closeSync(fd);
     fd = null;
     if (!IS_WIN) {
@@ -1043,14 +1068,21 @@ function createNewFileExclusiveSecure(destPath, data, mode = 0o600) {
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch {}
+      } catch {
+        // best-effort close on the error path; the result below reports the original error
+      }
     }
+    let partialNote = '';
     if (created && err?.code !== 'EEXIST') {
       try {
         fs.unlinkSync(destPath);
-      } catch {}
+      } catch (unlinkErr) {
+        if (!isMissingPathError(unlinkErr)) {
+          partialNote = `; the partial file at ${destPath} could not be removed (${unlinkErr?.code || unlinkErr?.message})`;
+        }
+      }
     }
-    return { ok: false, code: err?.code || 'EIO', error: err?.message || String(err) };
+    return { ok: false, code: err?.code || 'EIO', error: `${err?.message || String(err)}${partialNote}` };
   }
 }
 
@@ -1135,7 +1167,9 @@ function readFileSingleFdForBackup(filePath, maxBytes = MAX_FILE_BYTES) {
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch {}
+      } catch {
+        // best-effort close of a read-only handle; the result is already decided
+      }
     }
   }
 }
@@ -1180,7 +1214,9 @@ function readBlobGzBytes(storeDir, expectedSha256, maxBytes = MAX_FILE_BYTES) {
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch {}
+      } catch {
+        // best-effort close of a read-only handle; the result is already decided
+      }
     }
   }
 }
@@ -1257,7 +1293,9 @@ async function readBlobGzBytesAsync(storeDir, expectedSha256, maxBytes = MAX_FIL
     if (fh !== null) {
       try {
         await fh.close();
-      } catch {}
+      } catch {
+        // best-effort close of a read-only handle; the result is already decided
+      }
     }
   }
 }
@@ -1445,7 +1483,9 @@ function walkDirectoryBounded(rootDir, { maxDepth = MAX_DIR_WALK_DEPTH, maxEntri
       if (d) {
         try {
           d.closeSync();
-        } catch {}
+        } catch {
+          // best-effort close of a directory handle; the scan result is already decided
+        }
       }
     }
   }
@@ -1476,7 +1516,9 @@ export function createLocalAncestryCheck() {
             // A mapped drive shows an ordinary directory whose real path is a share.
             local = !isRemoteOrWslUncPath(fs.realpathSync.native(dir));
           }
-        } catch {} // missing: nothing to follow
+        } catch {
+          // Missing: nothing to follow. Any other error keeps the parent's answer; the caller's own lstat then records the path as skipped.
+        }
       }
       cache.set(dir, local);
     }
@@ -1565,7 +1607,9 @@ export function discoverBackupTargetsDetailed(opts = {}) {
       try {
         fs.lstatSync(abs);
         if (excl !== 'backup-store') skipped.push({ path: abs, reason: excl });
-      } catch {}
+      } catch (err) {
+        if (!isMissingPathError(err) && excl !== 'backup-store') skipped.push({ path: abs, reason: excl });
+      }
       return;
     }
     try {
@@ -1628,7 +1672,9 @@ export function discoverBackupTargetsDetailed(opts = {}) {
         if (d) {
           try {
             d.closeSync();
-          } catch {}
+          } catch {
+            // best-effort close of a directory handle; the scan result is already decided
+          }
         }
       }
       return;
@@ -1816,7 +1862,9 @@ async function walkDirectoryBoundedAsync(
       if (d) {
         try {
           await d.close();
-        } catch {}
+        } catch {
+          // best-effort close of a directory handle; the scan result is already decided
+        }
       }
     }
   }
@@ -1892,7 +1940,9 @@ export async function discoverBackupTargetsDetailedAsync(opts = {}) {
       try {
         await fs.promises.lstat(abs);
         if (excl !== 'backup-store') skipped.push({ path: abs, reason: excl });
-      } catch {}
+      } catch (err) {
+        if (!isMissingPathError(err) && excl !== 'backup-store') skipped.push({ path: abs, reason: excl });
+      }
       return;
     }
     try {
@@ -1959,7 +2009,9 @@ export async function discoverBackupTargetsDetailedAsync(opts = {}) {
         if (d) {
           try {
             await d.close();
-          } catch {}
+          } catch {
+            // best-effort close of a directory handle; the scan result is already decided
+          }
         }
       }
       return;
@@ -2160,7 +2212,21 @@ function readSnapshotManifestFile(snapshotsDir, fileId) {
   }
 }
 
+// #557: a store scan or GC step that cannot read or delete a file reports it instead of hiding it.
+function noteGcError(errors, filePath, err) {
+  if (isMissingPathError(err)) return;
+  errors.push({ path: filePath, code: err?.code || 'EIO', error: err?.message || String(err) });
+}
+
+function joinGcWarning(warning, gcErrors) {
+  if (!gcErrors.length) return warning;
+  const first = gcErrors[0];
+  const note = `Could not read or delete ${gcErrors.length} backup store file(s) during cleanup (first: ${first.code} ${first.path})`;
+  return warning ? `${warning}; ${note}` : note;
+}
+
 function scanBlobSizes(blobsDir) {
+  const errors = [];
   const sizes = new Map();
   let totalBytes = 0;
   let d = null;
@@ -2177,18 +2243,23 @@ function scanBlobSizes(blobsDir) {
           sizes.set(sha, st.size);
           totalBytes += st.size;
         }
-      } catch {}
+      } catch (err) {
+        noteGcError(errors, path.join(blobsDir, ent.name), err);
+      }
     }
-  } catch {
-    // blobs dir may not exist yet
+  } catch (err) {
+    // A missing blobs dir has nothing to scan; any other error is reported.
+    noteGcError(errors, blobsDir, err);
   } finally {
     if (d) {
       try {
         d.closeSync();
-      } catch {}
+      } catch {
+        // best-effort close of a directory handle; the scan result is already decided
+      }
     }
   }
-  return { sizes, totalBytes };
+  return { sizes, totalBytes, errors };
 }
 
 function loadAllSnapshotsDetailed(snapshotsDir) {
@@ -2233,7 +2304,9 @@ function loadAllSnapshotsDetailed(snapshotsDir) {
     if (d) {
       try {
         d.closeSync();
-      } catch {}
+      } catch {
+        // best-effort close of a directory handle; the scan result is already decided
+      }
     }
   }
 
@@ -2322,7 +2395,9 @@ async function readFileSingleFdForBackupAsync(filePath, maxBytes = MAX_FILE_BYTE
     if (fh !== null) {
       try {
         await fh.close();
-      } catch {}
+      } catch {
+        // best-effort close of a read-only handle; the result is already decided
+      }
     }
   }
 }
@@ -2368,6 +2443,7 @@ async function readSnapshotManifestFileAsync(snapshotsDir, fileId) {
 }
 
 async function scanBlobSizesAsync(blobsDir, { signal = null } = {}) {
+  const errors = [];
   const sizes = new Map();
   let totalBytes = 0;
   let d = null;
@@ -2388,18 +2464,23 @@ async function scanBlobSizesAsync(blobsDir, { signal = null } = {}) {
           sizes.set(sha, st.size);
           totalBytes += st.size;
         }
-      } catch {}
+      } catch (err) {
+        noteGcError(errors, path.join(blobsDir, ent.name), err);
+      }
     }
-  } catch {
-    // blobs dir may not exist yet
+  } catch (err) {
+    // A missing blobs dir has nothing to scan; any other error is reported.
+    noteGcError(errors, blobsDir, err);
   } finally {
     if (d) {
       try {
         await d.close();
-      } catch {}
+      } catch {
+        // best-effort close of a directory handle; the scan result is already decided
+      }
     }
   }
-  return { sizes, totalBytes };
+  return { sizes, totalBytes, errors };
 }
 
 async function loadAllSnapshotsDetailedAsync(snapshotsDir, { signal = null } = {}) {
@@ -2448,7 +2529,9 @@ async function loadAllSnapshotsDetailedAsync(snapshotsDir, { signal = null } = {
     if (d) {
       try {
         await d.close();
-      } catch {}
+      } catch {
+        // best-effort close of a directory handle; the scan result is already decided
+      }
     }
   }
 
@@ -2460,6 +2543,7 @@ async function loadAllSnapshotsDetailedAsync(snapshotsDir, { signal = null } = {
 }
 
 function gcUnreferencedBlobs(blobsDir, survivingRecords) {
+  const errors = [];
   const referenced = new Set();
   for (const rec of survivingRecords) {
     const snap = rec.snapshot || rec;
@@ -2493,26 +2577,33 @@ function gcUnreferencedBlobs(blobsDir, survivingRecords) {
           } else {
             remainingBytes += st.size;
           }
-        } catch {}
+        } catch (err) {
+          noteGcError(errors, full, err);
+        }
       } else if (isBackupTempFileName(ent.name)) {
         try {
           const st = fs.lstatSync(full);
           if (st.isFile() && Date.now() - st.mtimeMs > 5 * 60_000) {
             fs.unlinkSync(full);
           }
-        } catch {}
+        } catch (err) {
+          noteGcError(errors, full, err);
+        }
       }
     }
-  } catch {
-    // blobs dir may not exist yet
+  } catch (err) {
+    // A missing blobs dir has nothing to scan; any other error is reported.
+    noteGcError(errors, blobsDir, err);
   } finally {
     if (d) {
       try {
         d.closeSync();
-      } catch {}
+      } catch {
+        // best-effort close of a directory handle; the scan result is already decided
+      }
     }
   }
-  return { removedBlobs, freedBytes, remainingBytes };
+  return { removedBlobs, freedBytes, remainingBytes, errors };
 }
 
 const KEEP_PRE_OP_SNAPSHOTS = 20;
@@ -2622,22 +2713,28 @@ function createRetentionPicker(records, opts, { keepIds, failedIds, referencedBy
   };
 }
 
-/** Remove temp files orphaned by a crashed writer. Caller holds the store lock. */
+/** Remove temp files orphaned by a crashed writer. Caller holds the store lock. Returns cleanup errors. */
 function sweepStaleManifestTemps({ storeDir, snapshotsDir }) {
+  const errors = [];
   for (const dir of [storeDir, snapshotsDir]) {
     let names = [];
     try {
       names = fs.readdirSync(dir);
-    } catch {}
+    } catch (err) {
+      noteGcError(errors, dir, err);
+    }
     for (const name of names) {
       if (!isBackupTempFileName(name)) continue;
       try {
         const full = path.join(dir, name);
         const st = fs.lstatSync(full);
         if (st.isFile() && Date.now() - st.mtimeMs > 5 * 60_000) fs.unlinkSync(full);
-      } catch {}
+      } catch (err) {
+        noteGcError(errors, path.join(dir, name), err);
+      }
     }
   }
+  return errors;
 }
 
 function pruneBackupStoreUnlocked(dirs, opts = {}) {
@@ -2701,7 +2798,7 @@ function pruneBackupStoreUnlocked(dirs, opts = {}) {
     return total;
   };
 
-  sweepStaleManifestTemps(dirs);
+  const sweepErrors = sweepStaleManifestTemps(dirs);
   const failedUnlinkIds = new Set();
   const pickPruneCandidate = createRetentionPicker(records, opts, {
     keepIds: pinnedIds,
@@ -2740,10 +2837,15 @@ function pruneBackupStoreUnlocked(dirs, opts = {}) {
 
   const gc = gcUnreferencedBlobs(blobsDir, records);
   const budget = Number(opts.maxStoreBytes) > 0 ? Number(opts.maxStoreBytes) : MAX_STORE_BYTES;
+  const gcErrors = [...sweepErrors, ...gc.errors];
+  const warning = joinGcWarning(
+    gc.remainingBytes > budget
+      ? `Backup store (${gc.remainingBytes} bytes) exceeds ${budget} bytes; only protected snapshots remain`
+      : '',
+    gcErrors
+  );
   return {
-    ...(gc.remainingBytes > budget
-      ? { warning: `Backup store (${gc.remainingBytes} bytes) exceeds ${budget} bytes; only protected snapshots remain` }
-      : {}),
+    ...(warning ? { warning } : {}),
     ok: unlinkErrors.length === 0,
     ...(unlinkErrors.length > 0
       ? { code: 'EIO', error: `Failed to delete ${unlinkErrors.length} snapshot manifest(s) during prune` }
@@ -2757,10 +2859,12 @@ function pruneBackupStoreUnlocked(dirs, opts = {}) {
     gcSkipped: false,
     scanErrors: [],
     unlinkErrors,
+    gcErrors,
   };
 }
 
 async function gcUnreferencedBlobsAsync(blobsDir, survivingRecords, { signal = null } = {}) {
+  const errors = [];
   const referenced = new Set();
   for (const rec of survivingRecords) {
     const snap = rec.snapshot || rec;
@@ -2796,26 +2900,33 @@ async function gcUnreferencedBlobsAsync(blobsDir, survivingRecords, { signal = n
           } else {
             remainingBytes += st.size;
           }
-        } catch {}
+        } catch (err) {
+          noteGcError(errors, full, err);
+        }
       } else if (isBackupTempFileName(ent.name)) {
         try {
           const st = await fs.promises.lstat(full);
           if (st.isFile() && Date.now() - st.mtimeMs > 5 * 60_000) {
             await fs.promises.unlink(full);
           }
-        } catch {}
+        } catch (err) {
+          noteGcError(errors, full, err);
+        }
       }
     }
-  } catch {
-    // blobs dir may not exist yet
+  } catch (err) {
+    // A missing blobs dir has nothing to scan; any other error is reported.
+    noteGcError(errors, blobsDir, err);
   } finally {
     if (d) {
       try {
         await d.close();
-      } catch {}
+      } catch {
+        // best-effort close of a directory handle; the scan result is already decided
+      }
     }
   }
-  return { removedBlobs, freedBytes, remainingBytes };
+  return { removedBlobs, freedBytes, remainingBytes, errors };
 }
 
 async function pruneBackupStoreUnlockedAsync(dirs, opts = {}) {
@@ -2882,7 +2993,7 @@ async function pruneBackupStoreUnlockedAsync(dirs, opts = {}) {
     return total;
   };
 
-  sweepStaleManifestTemps(dirs);
+  const sweepErrors = sweepStaleManifestTemps(dirs);
   const failedUnlinkIds = new Set();
   const pickPruneCandidate = createRetentionPicker(records, opts, {
     keepIds: pinnedIds,
@@ -2922,10 +3033,15 @@ async function pruneBackupStoreUnlockedAsync(dirs, opts = {}) {
 
   const gc = await gcUnreferencedBlobsAsync(blobsDir, records);
   const budget = Number(opts.maxStoreBytes) > 0 ? Number(opts.maxStoreBytes) : MAX_STORE_BYTES;
+  const gcErrors = [...sweepErrors, ...gc.errors];
+  const warning = joinGcWarning(
+    gc.remainingBytes > budget
+      ? `Backup store (${gc.remainingBytes} bytes) exceeds ${budget} bytes; only protected snapshots remain`
+      : '',
+    gcErrors
+  );
   return {
-    ...(gc.remainingBytes > budget
-      ? { warning: `Backup store (${gc.remainingBytes} bytes) exceeds ${budget} bytes; only protected snapshots remain` }
-      : {}),
+    ...(warning ? { warning } : {}),
     ok: unlinkErrors.length === 0,
     ...(unlinkErrors.length > 0
       ? { code: 'EIO', error: `Failed to delete ${unlinkErrors.length} snapshot manifest(s) during prune` }
@@ -2939,6 +3055,7 @@ async function pruneBackupStoreUnlockedAsync(dirs, opts = {}) {
     gcSkipped: false,
     scanErrors: [],
     unlinkErrors,
+    gcErrors,
   };
 }
 
@@ -3055,7 +3172,9 @@ function createBackupSnapshotUnlocked(dirs, opts = {}) {
         if (lst.isFile() && !lst.isSymbolicLink()) {
           fs.unlinkSync(bp);
         }
-      } catch {}
+      } catch {
+        // rollback of our own staged blob; one left behind is unreferenced and the next prune removes it
+      }
     }
   };
 
@@ -3437,7 +3556,9 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}) {
         if (lst.isFile() && !lst.isSymbolicLink()) {
           fs.unlinkSync(bp);
         }
-      } catch {}
+      } catch {
+        // rollback of our own staged blob; one left behind is unreferenced and the next prune removes it
+      }
     }
   };
 
@@ -5214,9 +5335,12 @@ export function deleteBackupSnapshot(id, opts = {}) {
         };
       }
       const gc = gcUnreferencedBlobs(dirs.blobsDir, loaded.records);
+      const warning = joinGcWarning('', gc.errors);
       return {
         ok: true,
         id,
+        ...(warning ? { warning } : {}),
+        gcErrors: gc.errors,
         removedBlobs: gc.removedBlobs,
         freedBytes: gc.freedBytes,
         remainingSnapshots: loaded.records.length,

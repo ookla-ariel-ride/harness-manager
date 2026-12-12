@@ -1,0 +1,281 @@
+// Lightweight JS tokenizer shared by scripts/lint.mjs checks (relative imports, empty catches).
+// Node built-ins only; it is not a full parser.
+
+const REGEX_PREV_KEYWORDS = new Set([
+  'return',
+  'case',
+  'throw',
+  'in',
+  'of',
+  'typeof',
+  'void',
+  'delete',
+  'new',
+  'yield',
+  'await',
+  'else',
+  'do',
+]);
+
+const REGEX_PREV_PUNCT = new Set([
+  '(',
+  '[',
+  '{',
+  ',',
+  ';',
+  ':',
+  '?',
+  '!',
+  '~',
+  '=',
+  '+',
+  '-',
+  '*',
+  '%',
+  '&',
+  '|',
+  '^',
+  '<',
+  '>',
+  '=>',
+  '/',
+]);
+
+
+function isIdentStart(ch) {
+  return (
+    (ch >= 'a' && ch <= 'z') ||
+    (ch >= 'A' && ch <= 'Z') ||
+    ch === '_' ||
+    ch === '$'
+  );
+}
+
+function isIdentPart(ch) {
+  return isIdentStart(ch) || (ch >= '0' && ch <= '9');
+}
+
+function canStartRegex(prevToken) {
+  if (!prevToken) return true;
+  if (prevToken.type === 'ident') return REGEX_PREV_KEYWORDS.has(prevToken.value);
+  if (prevToken.type === 'punct') return REGEX_PREV_PUNCT.has(prevToken.value);
+  return false;
+}
+
+/**
+ * Lightweight JS tokenizer that strips regexes and template literal text so static/dynamic
+ * ESM import/export specifiers and catch bodies can be read accurately. Comments are dropped
+ * unless `keepComments` is set; comment tokens never affect the regex-vs-division heuristic.
+ *
+ * @param {string} src
+ * @param {{ keepComments?: boolean }} [options]
+ * @returns {{ type: string, value: string, line: number }[]}
+ */
+export function tokenizeJs(src, { keepComments = false } = {}) {
+  const tokens = [];
+  let lastCode = null;
+  const push = (tok) => {
+    tokens.push(tok);
+    if (tok.type !== 'comment') lastCode = tok;
+  };
+  const len = src.length;
+  let i = 0;
+  let line = 1;
+  // Stack of brace depths for active template literal `${ ... }` interpolations
+  const templateBraceDepths = [];
+
+  // Skip leading shebang
+  if (src.startsWith('#!')) {
+    while (i < len && src[i] !== '\n') i++;
+  }
+
+  function scanTemplateChunk(startLine) {
+    let chunkLine = startLine;
+    while (i < len) {
+      const ch = src[i];
+      if (ch === '\\') {
+        if (src[i + 1] === '\n') chunkLine++;
+        i += 2;
+        continue;
+      }
+      if (ch === '`') {
+        i++;
+        push({ type: 'template', value: '`', line: chunkLine });
+        return chunkLine;
+      }
+      if (ch === '$' && src[i + 1] === '{') {
+        i += 2;
+        push({ type: 'punct', value: '${', line: chunkLine });
+        templateBraceDepths.push(0);
+        return chunkLine;
+      }
+      if (ch === '\n') chunkLine++;
+      i++;
+    }
+    return chunkLine;
+  }
+
+  while (i < len) {
+    const ch = src[i];
+
+    // Whitespace
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\f' || ch === '\v') {
+      i++;
+      continue;
+    }
+    if (ch === '\n') {
+      line++;
+      i++;
+      continue;
+    }
+
+    // Comments
+    if (ch === '/' && src[i + 1] === '/') {
+      const start = i;
+      i += 2;
+      while (i < len && src[i] !== '\n') i++;
+      if (keepComments) push({ type: 'comment', value: src.slice(start, i), line });
+      continue;
+    }
+    if (ch === '/' && src[i + 1] === '*') {
+      const start = i;
+      const startLine = line;
+      i += 2;
+      while (i < len && !(src[i] === '*' && src[i + 1] === '/')) {
+        if (src[i] === '\n') line++;
+        i++;
+      }
+      i += 2;
+      if (keepComments) push({ type: 'comment', value: src.slice(start, Math.min(i, len)), line: startLine });
+      continue;
+    }
+
+    // String literals
+    if (ch === '\'' || ch === '"') {
+      const quote = ch;
+      const startLine = line;
+      i++;
+      let value = '';
+      while (i < len && src[i] !== quote) {
+        if (src[i] === '\\') {
+          if (i + 1 < len) {
+            const next = src[i + 1];
+            if (next === '\n') line++;
+            else value += next;
+            i += 2;
+            continue;
+          }
+        }
+        if (src[i] === '\n') line++;
+        value += src[i];
+        i++;
+      }
+      if (i < len && src[i] === quote) i++;
+      push({ type: 'string', value, line: startLine });
+      continue;
+    }
+
+    // Template literals
+    if (ch === '`') {
+      const startLine = line;
+      i++;
+      line = scanTemplateChunk(startLine);
+      continue;
+    }
+
+    // Track braces inside template interpolations
+    if (ch === '{' && templateBraceDepths.length > 0) {
+      templateBraceDepths[templateBraceDepths.length - 1]++;
+      push({ type: 'punct', value: '{', line });
+      i++;
+      continue;
+    }
+    if (ch === '}' && templateBraceDepths.length > 0) {
+      if (templateBraceDepths[templateBraceDepths.length - 1] === 0) {
+        templateBraceDepths.pop();
+        push({ type: 'punct', value: '}', line });
+        i++;
+        line = scanTemplateChunk(line);
+        continue;
+      }
+      templateBraceDepths[templateBraceDepths.length - 1]--;
+      push({ type: 'punct', value: '}', line });
+      i++;
+      continue;
+    }
+
+    // Regex literal vs division operator
+    if (ch === '/') {
+      if (canStartRegex(lastCode)) {
+        const startLine = line;
+        i++;
+        let inClass = false;
+        while (i < len) {
+          const rc = src[i];
+          if (rc === '\\') {
+            i += 2;
+            continue;
+          }
+          if (rc === '[') {
+            inClass = true;
+            i++;
+            continue;
+          }
+          if (rc === ']') {
+            inClass = false;
+            i++;
+            continue;
+          }
+          if (rc === '/' && !inClass) {
+            i++;
+            while (i < len && isIdentPart(src[i])) i++;
+            break;
+          }
+          if (rc === '\n') {
+            line++;
+            i++;
+            break;
+          }
+          i++;
+        }
+        push({ type: 'regex', value: '//', line: startLine });
+        continue;
+      }
+      push({ type: 'punct', value: '/', line });
+      i++;
+      continue;
+    }
+
+    // Identifiers / keywords
+    if (isIdentStart(ch)) {
+      const start = i;
+      i++;
+      while (i < len && isIdentPart(src[i])) i++;
+      push({ type: 'ident', value: src.slice(start, i), line });
+      continue;
+    }
+
+    // Numbers
+    if (ch >= '0' && ch <= '9') {
+      const start = i;
+      i++;
+      while (i < len && (isIdentPart(src[i]) || src[i] === '.')) i++;
+      push({ type: 'number', value: src.slice(start, i), line });
+      continue;
+    }
+
+    // Multi-char punctuators relevant to regex heuristic
+    const two = src.slice(i, i + 2);
+    if (two === '=>' || two === '++' || two === '--') {
+      push({ type: 'punct', value: two, line });
+      i += 2;
+      continue;
+    }
+
+    push({ type: 'punct', value: ch, line });
+    i++;
+  }
+
+  return tokens;
+}
+
