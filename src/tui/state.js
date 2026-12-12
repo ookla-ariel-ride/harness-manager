@@ -317,7 +317,7 @@ export function createInitialTuiState(overrides = {}) {
     desktopInfo: { apps: [], installed: [], appxAvailable: false },
     processInfo: null,
     muxPanes: [],
-    ecosystem: { configs: [], mcpServers: [], mcpGroups: [], skills: [], lsps: [], rules: [], hooks: [] },
+    ecosystem: { configs: [], mcpServers: [], mcpGroups: [], skills: [], lsps: [], rules: [], hooks: [], statuslines: [] },
     ecosystemGroupedMcp: true,
     ecosystemHideUnconfigured: false,
     ecosystemHarnessPivot: 'all',

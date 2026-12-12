@@ -597,7 +597,7 @@ export async function collectDiagnosticBundle(opts = {}) {
         ...(opts.cwd ? { cwd: opts.cwd } : {}),
       });
     } catch {
-      ecosystem = { configs: [], mcpServers: [], skills: [], lsps: [], rules: [], hooks: [] };
+      ecosystem = { configs: [], mcpServers: [], skills: [], lsps: [], rules: [], hooks: [], statuslines: [] };
     }
   }
 
