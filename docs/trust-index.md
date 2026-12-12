@@ -261,7 +261,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `saveSyncBaselines` | [src/sync/drift-store.js#L720](../src/sync/drift-store.js#L720) | Atomically writes sync-baselines.json with mode 0600 and a size cap. |
 | `createFileNoReplace` | [src/sync/drift-store.js#L935](../src/sync/drift-store.js#L935) | Creates a managed file without ever replacing an existing one. |
 | `writeManagedFileAtomic` | [src/sync/drift-store.js#L1003](../src/sync/drift-store.js#L1003) | Atomically writes a managed file inside the project root and rejects symlink escapes. |
-| `recordTuiActivity` | [src/tui/actions/activity.js#L61](../src/tui/actions/activity.js#L61) | Appends one secret-redacted TUI activity record to activity.jsonl (honoring activityLogEnabled) and never throws into the TUI event loop. |
+| `recordTuiActivity` | [src/tui/actions/activity.js#L63](../src/tui/actions/activity.js#L63) | Appends one secret-redacted TUI activity record to activity.jsonl (honoring activityLogEnabled) and never throws into the TUI event loop. |
 | `createCleanupActions` | [src/tui/actions/cleanup.js#L60](../src/tui/actions/cleanup.js#L60) | Deletes duplicate skill directories and stale lockfiles after confirmation and safety re-checks. |
 | `dismissRecordedError` | [src/tui/actions/error-inbox.js#L137](../src/tui/actions/error-inbox.js#L137) | Marks the selected recorded error dismissed in errors.jsonl so it is never uploaded. |
 | `startInteractiveHandoff` | [src/tui/handoff.js#L1437](../src/tui/handoff.js#L1437) | Spawns and supervises an interactive troubleshooting agent with shell: false.; Creates and removes a temporary status file for the supervised handoff. |
