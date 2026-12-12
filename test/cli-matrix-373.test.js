@@ -1617,7 +1617,7 @@ function fakeChild(pid) {
   return child;
 }
 
-test('cli-matrix-373 R6 HIGH#1: on Windows the sandbox SystemRoot and WINDIR are the authoritative root, never the inherited values', () => {
+test('cli-matrix-373 R6 HIGH#1: on Windows the sandbox SystemRoot and WINDIR are the authoritative root, never the inherited values', t => {
   const prev = { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, windir: process.env.windir };
   const made = [];
   const winRoots = (env) => Object.entries(env).filter(([k]) => /^(?:systemroot|windir)$/i.test(k)).sort();
@@ -1636,15 +1636,14 @@ test('cli-matrix-373 R6 HIGH#1: on Windows the sandbox SystemRoot and WINDIR are
     );
 
     // No trusted root: no sandbox, so no child starts and no directory is left behind
-    const leftovers = () => fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('hm-cli-matrix-373-')).sort();
-    const before = leftovers();
+    const makeTemp = t.mock.method(fs, 'mkdtempSync');
     for (const bad of [null, '', 'relative']) {
       assert.throws(
         () => createIsolatedSandbox({ repoRoot: REPO_ROOT, seedCaches: false, platform: 'win32', resolveSystemRoot: () => bad }),
         /trusted Windows system root is not available/
       );
     }
-    assert.deepEqual(leftovers(), before);
+    assert.equal(makeTemp.mock.callCount(), 0);
   } finally {
     for (const s of made) s.cleanup();
     for (const [k, v] of Object.entries(prev)) {
