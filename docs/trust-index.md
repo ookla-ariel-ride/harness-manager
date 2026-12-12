@@ -241,9 +241,9 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `placeSkillLink` | [src/skill-drift.js#L940](../src/skill-drift.js#L940) | Creates a skill link or copy in a trusted harness skill root; never overwrites an existing entry. |
 | `applySkillHarnessLinks` | [src/skill-install.js#L297](../src/skill-install.js#L297) | Links catalog skills into harness skill roots; replaced copies are backed up first. |
 | `applySkillUninstallPlan` | [src/skill-uninstall.js#L256](../src/skill-uninstall.js#L256) | Deletes ~/.agents/skills/<name> trees and the harness skill links that point at them, and rewrites ~/.agents/.skill-lock.json atomically with mode 0600, after one pre-mutation backup; separate copies and foreign links are kept. |
-| `saveCanonicalStatusline` | [src/statusline/model.js#L331](../src/statusline/model.js#L331) | Atomically writes the canonical statusline.json in the hm config directory with mode 0600. |
-| `saveState` | [src/statusline/sync.js#L113](../src/statusline/sync.js#L113) | Atomically writes statusline-sync-state.json (fragment hashes only) with mode 0600. |
-| `syncStatuslines` | [src/statusline/sync.js#L229](../src/statusline/sync.js#L229) | Rewrites only the statusline key of harness configs after a pre-mutation backup, hash-guarded and atomic with mode 0600; refuses symlinked targets. |
+| `saveCanonicalStatusline` | [src/statusline/model.js#L301](../src/statusline/model.js#L301) | Atomically writes the canonical statusline.json in the hm config directory with mode 0600. |
+| `saveState` | [src/statusline/sync.js#L94](../src/statusline/sync.js#L94) | Atomically writes statusline-sync-state.json (fragment hashes only) with mode 0600. |
+| `syncStatuslines` | [src/statusline/sync.js#L210](../src/statusline/sync.js#L210) | Rewrites only the statusline key of harness configs after a pre-mutation backup, hash-guarded and atomic with mode 0600; refuses symlinked targets. |
 | `recoverStaleBaselinesLock` | [src/sync/drift-store.js#L523](../src/sync/drift-store.js#L523) | Removes a stale sync baseline lock while holding an exclusive recovery marker. |
 | `withBaselinesLock` | [src/sync/drift-store.js#L567](../src/sync/drift-store.js#L567) | Creates and removes the exclusive lockfile next to sync-baselines.json. |
 | `updateSyncBaselines` | [src/sync/drift-store.js#L665](../src/sync/drift-store.js#L665) | Atomically merges baseline updates into sync-baselines.json under the lock. |
