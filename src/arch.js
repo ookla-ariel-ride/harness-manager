@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { IS_WSL } from './platform.js';
+import { isWslInteropDir } from './inventory-cache.js';
 
 let cachedMacHostArch = null;
 
@@ -462,6 +464,7 @@ function getRuntimePathDirs(opts = {}, platform = process.platform) {
     if (typeof raw !== 'string') continue;
     const cleaned = raw.replace(/^"|"$/g, '').trim();
     if (!cleaned || !isAbsolutePathForPlatform(cleaned, platform)) continue;
+    if (platform !== 'win32' && isWslInteropDir(cleaned, { isWsl: typeof opts?.isWsl === 'boolean' ? opts.isWsl : IS_WSL })) continue;
     dirs.push(cleaned);
   }
   return dirs;
