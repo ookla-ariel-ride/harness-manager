@@ -40,6 +40,7 @@ export const ECOSYSTEM_SECTIONS = [
   { id: 'config', label: 'Configs & Auth' },
   { id: 'rule', label: 'Rules & Instructions' },
   { id: 'hook', label: 'Hooks & Plugins', short: 'Hooks' },
+  { id: 'statusline', label: 'Statuslines', short: 'Status' },
 ];
 
 export const ECOSYSTEM_SORTS = [
@@ -653,6 +654,8 @@ function computeBaseEcosystemRows(state) {
 
   // 6. Hooks, Plugins, Custom Commands, Agents & Statuslines (#83)
   for (const h of eco.hooks || []) {
+    // Statuslines have their own section (#667).
+    if (h.kind === 'statusline') continue;
     const hId = normalizeHarnessId(h.harness) || 'unknown';
     const hasIssue = Boolean(h.broken);
     const hookKind = h.kind || 'hook';
@@ -672,6 +675,30 @@ function computeBaseEcosystemRows(state) {
       subtitle: h.event ? `${hookKind} · ${h.event}` : hookKind,
       detail: h.command || h.path || '',
       hook: h,
+    });
+  }
+
+  // 7. Statuslines across Claude Code, Codex, Gemini CLI, OpenCode, and Hermes (#667)
+  for (const sl of eco.statuslines || []) {
+    if (!sl || typeof sl !== 'object') continue;
+    if (hideUnconfigured && !sl.configured) continue;
+    const hId = normalizeHarnessId(sl.harness) || 'unknown';
+    const hasIssue = Boolean(sl.broken);
+    rows.push({
+      key: `statusline:${sl.id || `${hId}:${sl.scope}:${sl.key}`}`,
+      kind: 'statusline',
+      name: sl.key || 'statusline',
+      harnessId: hId,
+      harnessIds: hId !== 'unknown' ? [hId] : [],
+      hasIssue,
+      issueReason: hasIssue ? sl.issue || 'broken statusline' : null,
+      statusRank: hasIssue ? 0 : sl.configured ? (sl.enabled === false ? 4 : 3) : 5,
+      path: sl.path || null,
+      isAuth: false,
+      source: `${formatHarnessLabel(hId)} (${sl.scope || 'Global'})`,
+      subtitle: sl.configured ? (Array.isArray(sl.segments) && sl.segments.length ? sl.segments.join(', ') : sl.format || 'custom') : 'default',
+      detail: sl.detail || '',
+      statusline: sl,
     });
   }
 
@@ -848,6 +875,7 @@ export function buildEcosystemSectionRail(state, width, height, hitMap = null) {
     config: icons.ok,
     rule: icons.auto,
     hook: icons.shim,
+    statusline: icons.ok,
   };
 
   const compactLabels = {
@@ -859,6 +887,7 @@ export function buildEcosystemSectionRail(state, width, height, hitMap = null) {
     config: innerW >= 22 ? 'Configs & Auth' : 'Configs',
     rule: innerW >= 26 ? 'Rules & Instructions' : innerW >= 19 ? 'Rules & Instr' : 'Rules',
     hook: innerW >= 22 ? 'Hooks & Plugins' : 'Hooks',
+    statusline: innerW >= 18 ? 'Statuslines' : 'Status',
   };
 
   if (hitMap) {
@@ -1103,6 +1132,13 @@ function renderRowStatusBadge(row) {
     }
     return theme.ok(`${icons.ok} ${sanitizeText(h.kind || 'ok')}`);
   }
+  if (row.kind === 'statusline') {
+    const sl = row.statusline || {};
+    if (sl.broken || row.hasIssue) return theme.err(c.bold(`${icons.error} broken`));
+    if (!sl.configured) return theme.muted(`${icons.avail} default`);
+    if (sl.enabled === false) return theme.muted(`${icons.avail} hidden`);
+    return theme.ok(`${icons.ok} ${sl.managed ? 'hm' : 'custom'}`);
+  }
   return theme.muted('· —');
 }
 
@@ -1154,6 +1190,9 @@ function renderKindBadge(row) {
     const k = row.hook?.kind || 'hook';
     const tag = k === 'plugin' ? 'plug' : k === 'command' ? 'cmd' : k === 'agent' ? 'agent' : k === 'statusline' ? 'stat' : 'hook';
     return row.hasIssue ? theme.err(`${icons.warn} ${tag}`) : theme.accent2(`${icons.shim} ${tag}`);
+  }
+  if (row.kind === 'statusline') {
+    return row.hasIssue ? theme.err(`${icons.warn} stat`) : theme.accent(`${icons.ok} stat`);
   }
   return theme.muted('· item');
 }
@@ -1242,6 +1281,7 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
       config: 'Configs',
       rule: 'Rules',
       hook: 'Hooks',
+      statusline: 'Status',
     };
     const maxPillsW = Math.max(8, innerW - sortPillW - 3);
     const pillParts = [];
@@ -1512,6 +1552,26 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
         isSel ? c.bold(theme.text(nameStr)) : theme.text(nameStr),
         theme.subtle(sanitizeText(kindEvent)),
         theme.muted(srcStr),
+        renderRowStatusBadge(it),
+      );
+    };
+  } else if (activeSection === 'statusline') {
+    // HARNESS / SCOPE | SETTING | VALUE | STATUS
+    const statusW = Math.min(14, Math.max(10, Math.floor(avail * 0.18)));
+    const srcW = Math.min(24, Math.max(12, Math.floor(avail * 0.28)));
+    const keyW = Math.min(26, Math.max(10, Math.floor(avail * 0.24)));
+    const valW = Math.max(6, avail - srcW - keyW - statusW);
+
+    const formatRow = createTableRowFormatter(avail, [srcW, keyW, valW, statusW]);
+    headerLine = '  ' + theme.muted(formatRow('HARNESS / SCOPE', 'SETTING', 'VALUE', 'STATUS'));
+
+    renderDataRow = (it, isSel) => {
+      const sl = it.statusline || {};
+      const srcStr = sanitizeText(it.source || formatHarnessLabel(it.harnessId));
+      return formatRow(
+        isSel ? c.bold(theme.text(srcStr)) : theme.text(srcStr),
+        theme.subtle(sanitizeText(it.name)),
+        theme.muted(sanitizeText(sl.broken ? sl.issue || sl.detail || '' : sl.detail || '')),
         renderRowStatusBadge(it),
       );
     };
@@ -2128,6 +2188,27 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     }
   }
 
+  if (selectedItem.kind === 'statusline') {
+    const sl = selectedItem.statusline || {};
+    content.push(` ${c.bold(theme.accent(sanitizeText(sl.key || selectedItem.name)))} ${theme.muted('· statusline')}`);
+    content.push(sep);
+    content.push(kvRow('Status', renderRowStatusBadge(selectedItem), innerW));
+    content.push(kvRow('Harness', theme.text(formatHarnessLabel(selectedItem.harnessId)), innerW));
+    content.push(kvRow('Scope', sl.scope === 'Workspace' ? theme.accent2('Workspace') : theme.subtle(sanitizeText(sl.scope || 'Global')), innerW));
+    if (Array.isArray(sl.segments) && sl.segments.length) {
+      pushWrappedField(content, 'Segments', sl.segments.join(', '), innerW, theme.accent);
+    }
+    if (sl.command) pushWrappedField(content, 'Command', sl.command, innerW, sl.broken ? theme.err : theme.subtle);
+    else if (sl.detail) pushWrappedField(content, 'Value', sl.detail, innerW, theme.subtle);
+    if (sl.broken) pushWrappedField(content, 'Warning', sl.issue || 'Referenced statusline script or command not found', innerW, theme.err);
+    if (sl.path) pushWrappedField(content, 'Path', sl.path, innerW, theme.muted);
+    if (!isPopup) {
+      content.push('');
+      pushWrappedField(content, 'Sync', 'hm statusline sync --dry-run', innerW, theme.muted);
+      content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
+    }
+  }
+
   // Scrollable Inspector / Popup viewport
   const popupFooterRows = isPopup ? 2 : 0;
   const bodyCap = Math.max(1, innerH - popupFooterRows);
@@ -2484,9 +2565,11 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
         run: () => cb.onCopyPath?.(target, item),
       });
     }
-  } else if (item.kind === 'hook') {
-    const h = item.hook || {};
-    subtitle = `${sanitizeText(h.kind || 'hook')} · ${formatHarnessLabel(item.harnessId)} (${sanitizeText(h.scope || 'Global')})`;
+  } else if (item.kind === 'hook' || item.kind === 'statusline') {
+    const h = item.hook || item.statusline || {};
+    subtitle = item.kind === 'statusline'
+      ? `statusline · ${formatHarnessLabel(item.harnessId)} (${sanitizeText(h.scope || 'Global')})`
+      : `${sanitizeText(h.kind || 'hook')} · ${formatHarnessLabel(item.harnessId)} (${sanitizeText(h.scope || 'Global')})`;
     const target = h.path || item.path;
     if (target) {
       actions.push({

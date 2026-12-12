@@ -14,4 +14,5 @@ export const loadLog = () => import(/** @type {string} */ ('./log.js'));
 export const loadBugReport = () => import(/** @type {string} */ ('./bug-report.js'));
 export const loadRemote = () => import(/** @type {string} */ ('./remote.js'));
 export const loadCompletion = () => import(/** @type {string} */ ('./completion.js'));
+export const loadStatusline = () => import(/** @type {string} */ ('./statusline.js'));
 export const loadTui = () => import(/** @type {string} */ ('../tui.js'));

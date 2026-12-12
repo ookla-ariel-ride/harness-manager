@@ -327,7 +327,7 @@ export function validateHmCommand(command) {
 const READ_ONLY_COMMANDS = new Set([
   'status', 'check', 'doctor', 'log', 'usage', 'sessions', 'lsp', 'skills', 'hooks', 'mcp', 'rules', 'desktop',
   'ps', 'completion', 'discover', 'changelog', 'ecosystem', 'registry', 'backup', 'dotfiles', 'workspace',
-  'config', 'bug-report', 'help', 'version',
+  'config', 'bug-report', 'help', 'version', 'statusline',
 ]);
 
 /** Subactions of read-only commands that only read. Any other subaction is a write. */
@@ -339,11 +339,12 @@ const READ_ONLY_SUBACTIONS = new Map([
   ['mcp', new Set()],
   ['rules', new Set()],
   ['skills', new Set()],
+  ['statusline', new Set(['render'])],
 ]);
 
 /** Commands that support `--dry-run` as a true preview; with it they run live in the sandbox. */
 const DRY_RUN_COMMANDS = new Set([
-  'doctor', 'repair', 'dedupe', 'clean', 'install', 'mcp', 'rules', 'skills', 'dotfiles', 'workspace', 'launch', 'backup',
+  'doctor', 'repair', 'dedupe', 'clean', 'install', 'mcp', 'rules', 'skills', 'dotfiles', 'workspace', 'launch', 'backup', 'statusline',
 ]);
 
 /**
@@ -380,6 +381,7 @@ export const STATIC_ONLY_COMMAND_REASONS = Object.freeze({
   dedupe: 'removes duplicate installs',
   clean: 'deletes cache and broken install directories',
   launch: 'opens a harness in a new terminal or window',
+  statusline: 'writes harness statusline settings',
   remote: 'drives a live PTY session or remote server',
   'mcp-server': 'long-running stdio MCP server',
   wsl: 'stops or scans WSL distros on the host',
