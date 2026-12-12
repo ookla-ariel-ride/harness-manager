@@ -603,7 +603,7 @@ const matrixOpts = (over) => ({
   ...over,
 });
 
-test('cli-matrix-373 review P3#17 / P2#7: strict integers, --case, and filters that select 0 cases exit 2', async () => {
+test('cli-matrix-373 review P3#17 / P2#7: strict integers, --case, and filters that select 0 cases exit 2', async (t) => {
   for (const bad of ['1.9', '4abc', '0x4', '-1', '1e1']) {
     assert.match(parseMatrixArgs([`--concurrency=${bad}`]).error || '', /Invalid --concurrency/, bad);
   }
@@ -622,9 +622,9 @@ test('cli-matrix-373 review P3#17 / P2#7: strict integers, --case, and filters t
   assert.doesNotThrow(() => validateMatrixFilters(meta, { caseId: 'setup:backup:create' }));
 
   // The usage error is raised before any sandbox exists and maps to exit 2
-  const before = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('hm-cli-matrix-373-')).length;
+  const makeTemp = t.mock.method(fs, 'mkdtempSync');
   await assert.rejects(runCliMatrix(matrixOpts({ only: 'execution', command: 'not-a-command' })), (err) => err.exitCode === 2);
-  assert.equal(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('hm-cli-matrix-373-')).length, before);
+  assert.equal(makeTemp.mock.callCount(), 0);
   const cli = spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'cli-matrix.mjs'), '--command', 'not-a-command'], { encoding: 'utf8' });
   assert.equal(cli.status, 2);
   assert.match(cli.stderr, /Invalid --command value/);
