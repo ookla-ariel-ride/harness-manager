@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { cErr } from '../ansi.js';
+import { IS_WSL } from '../platform.js';
+import { isWslInteropDir } from '../inventory-cache.js';
 import { setDefaultNetworkTimeoutMs, parseTimeoutDurationMs, validateEnvTimeout } from '../net.js';
 import {
   parseCliArgs,
@@ -306,10 +308,12 @@ function remoteControlOptions(ctx) {
  * loads the Doctor module tree, which a clean machine should not pay for on every command.
  * Windows always runs it: one directory can hold `.cmd` and `.ps1` shims for different installs.
  */
-export function mayShadowHm(env, platform = process.platform) {
+export function mayShadowHm(env, platform = process.platform, opts = {}) {
   if (platform === 'win32') return true;
+  const isWsl = typeof opts.isWsl === 'boolean' ? opts.isWsl : IS_WSL;
   let found = 0;
   for (const raw of new Set(String(env.PATH || '').split(':'))) {
+    if (isWslInteropDir(raw, { isWsl })) continue;
     const dir = path.resolve(raw);
     if (['hm', 'harness-mgr'].some((name) => fs.existsSync(path.join(dir, name)))) found++;
     if (found > 1) return true;
