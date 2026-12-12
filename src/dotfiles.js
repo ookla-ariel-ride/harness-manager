@@ -16,6 +16,8 @@ import {
   readRegularFileNoFollowSafe,
   parseLockOwner,
   acquireFileLock,
+  isMissingPathError,
+  rethrowUnlessMissing,
 } from './fs-safe.js';
 import {
   redactPemBlocks,
@@ -749,7 +751,10 @@ function withDotfilesLock(env, opts, fn) {
       : DOTFILES_LOCK_TIMEOUT_MS;
   try {
     fs.mkdirSync(env.configDir, { recursive: true });
-  } catch {}
+  } catch (err) {
+    // `recursive` already accepts an existing directory, so every error here is real (#557).
+    return { lockError: `Failed to create the dotfiles config directory (${env.configDir}): ${err?.code || err?.message || String(err)}` };
+  }
 
   /** @returns {{ raw: string, ino: number, stale: boolean } | null} */
   const readLock = () => {
@@ -792,7 +797,10 @@ function withDotfilesLock(env, opts, fn) {
       // A guard left by a crashed reclaimer is dropped once it is old; the caller retries until its deadline.
       try {
         if (Date.now() - fs.lstatSync(guardPath).mtimeMs > DOTFILES_RECLAIM_GUARD_STALE_MS) fs.unlinkSync(guardPath);
-      } catch {}
+      } catch {
+        // Contention, not a fault: the guard vanished (ENOENT) or another reclaimer holds it open
+        // (EPERM/EBUSY on Windows). The caller retries and reports a timeout at its deadline.
+      }
       return false;
     }
     try {
@@ -805,10 +813,14 @@ function withDotfilesLock(env, opts, fn) {
     } finally {
       try {
         fs.closeSync(guardFd);
-      } catch {}
+      } catch {
+        // best-effort close; the reclaim outcome is already decided
+      }
       try {
         fs.unlinkSync(guardPath);
-      } catch {}
+      } catch {
+        // A guard left behind is aged out by the stale-guard check above; it never blocks for good.
+      }
     }
   };
 
@@ -945,7 +957,9 @@ export function loadDotfilesState(opts = {}) {
     if (fd !== null) {
       try {
         env.fsOps.closeSync(fd);
-      } catch {}
+      } catch {
+        // best-effort close; the state read result is already decided
+      }
     }
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return fail('not a JSON object');
@@ -2235,7 +2249,9 @@ function readSafeTextFile(filePath, opts = {}) {
   } finally {
     try {
       fsOps.closeSync(fd);
-    } catch {}
+    } catch {
+      // best-effort close; the read result is already decided
+    }
   }
 }
 
@@ -3186,8 +3202,14 @@ function copyDirectorySafe(srcDir, dstDir, env) {
  * @boundary Deletes an existing file, symlink, junction, or directory at a link target before re-linking.
  */
 function removeExistingTarget(targetPath, env) {
-  const lst = lstatSafe(targetPath, env.fsOps);
-  if (!lst) return;
+  let lst;
+  try {
+    lst = env.fsOps.lstatSync(targetPath);
+  } catch (err) {
+    // #557: only a missing path means "nothing to remove"; EIO/EACCES must reach the caller.
+    rethrowUnlessMissing(err);
+    return;
+  }
   if (lst.isSymbolicLink() || lst.isFile()) {
     env.fsOps.unlinkSync(targetPath);
   } else if (lst.isDirectory()) {
@@ -3270,7 +3292,10 @@ function fingerprintTarget(targetPath, env) {
       // directory on Windows, special file) only matters for a regular file.
       try {
         fd = env.fsOps.openSync(cur.abs, openFlags);
-      } catch {}
+      } catch {
+        // Fail closed below: a regular file without a descriptor returns `null` (uninspectable),
+        // and a missing entry is reported by the lstat that follows.
+      }
       const lst = env.fsOps.lstatSync(cur.abs);
       const type = lst.isSymbolicLink() ? 'l' : lst.isDirectory() ? 'd' : lst.isFile() ? 'f' : 'o';
       hash.update(`${cur.rel}\0${type}\0${lst.dev}\0${lst.ino}\0`);
@@ -3298,7 +3323,9 @@ function fingerprintTarget(targetPath, env) {
       if (fd !== null) {
         try {
           env.fsOps.closeSync(fd);
-        } catch {}
+        } catch {
+          // best-effort close; the fingerprint bytes were already hashed
+        }
       }
     }
   }
@@ -3323,10 +3350,14 @@ function writeFileExclusive(filePath, buffer, mode, fsOps) {
   } catch (err) {
     try {
       fsOps.closeSync(fd);
-    } catch {}
+    } catch {
+      // best-effort close; the write error below is what the caller reports
+    }
     try {
       fsOps.unlinkSync(filePath);
-    } catch {}
+    } catch {
+      // Best-effort removal of the partial file this call created; the write error is rethrown.
+    }
     throw err;
   }
   fsOps.closeSync(fd);
@@ -3407,21 +3438,35 @@ function createLinkAt(destPath, entry, env, opts) {
   const dirCopy = copyDirectorySafe(entry.sourcePath, destPath, env);
   if (!dirCopy.ok) {
     // This call created `destPath` (exclusive `mkdir`): never leave a partial, untracked copy behind.
-    try {
-      env.fsOps.rmSync(destPath, { recursive: true, force: true });
-    } catch {}
-    return { ok: false, method: null, error: dirCopy.error || 'Directory copy failed' };
+    return { ok: false, method: null, error: `${dirCopy.error || 'Directory copy failed'}${removeCreatedCopy(destPath, env)}` };
   }
   if (entry.sha256) {
     const copied = inspectAndHashDirectory(destPath, { fsOps: env.fsOps, platform: env.platform, checkSecrets: false, requireComplete: true });
     if (copied.ok === false || copied.sha256 !== entry.sha256) {
-      try {
-        env.fsOps.rmSync(destPath, { recursive: true, force: true });
-      } catch {}
-      return { ok: false, method: null, error: SOURCE_CHANGED_ERROR };
+      return { ok: false, method: null, error: `${SOURCE_CHANGED_ERROR}${removeCreatedCopy(destPath, env)}` };
     }
   }
   return { ok: true, method: 'copy', fallbackReason };
+}
+
+/**
+ * Remove a directory copy this call created. `rmSync` with `force` already accepts a missing path,
+ * so any error is real and is returned as a suffix for the caller's error message (#557).
+ *
+ * @param {string} destPath
+ * @param {DotfileEnv} env
+ * @returns {string} `''` on success, otherwise `'; partial copy left at <path> (<code>)'`.
+ * @feature config-writes
+ * @boundary Removes a partial directory copy that this link attempt created.
+ */
+function removeCreatedCopy(destPath, env) {
+  try {
+    env.fsOps.rmSync(destPath, { recursive: true, force: true });
+    return '';
+  } catch (err) {
+    if (isMissingPathError(err)) return '';
+    return `; partial copy left at ${destPath} (${err?.code || err?.message || String(err)})`;
+  }
 }
 
 /**
@@ -3457,7 +3502,11 @@ function restoreAside(asidePath, targetPath, env) {
         let isDir = false;
         try {
           isDir = fsOps.statSync(asidePath).isDirectory();
-        } catch {}
+        } catch (err) {
+          // A dangling link (ENOENT) is restored as a file link. Any other error aborts the restore,
+          // and the original stays at `asidePath` (caught below).
+          rethrowUnlessMissing(err);
+        }
         fsOps.symlinkSync(linkText, targetPath, isDir ? 'junction' : 'file');
       } else {
         fsOps.symlinkSync(linkText, targetPath); // EEXIST when something is there
@@ -3475,7 +3524,10 @@ function restoreAside(asidePath, targetPath, env) {
         if (!env.isWin) {
           try {
             fsOps.rmdirSync(targetPath);
-          } catch {}
+          } catch {
+            // Best-effort removal of the empty directory this call created; the original stays at
+            // `asidePath` and the caller reports that path.
+          }
         }
         return false;
       }
@@ -3530,7 +3582,9 @@ function publishStagedExclusive(stagePath, entry, method, env) {
     if (!env.isWin) {
       try {
         fsOps.rmdirSync(entry.targetPath);
-      } catch {}
+      } catch {
+        // Best-effort removal of the empty directory this call created; the rename error is rethrown.
+      }
     }
     throw err;
   }
@@ -3557,7 +3611,7 @@ function publishStagedExclusive(stagePath, entry, method, env) {
  * @param {DotfileEnv} env
  * @param {{ preferCopy?: boolean, expected?: string | null }} [opts] `expected` is the
  *   `fingerprintTarget` value recorded before the backup; a target that no longer matches it is refused.
- * @returns {{ ok: boolean, method: DotfileLinkMethod | null, fallbackReason?: string | null, error?: string }}
+ * @returns {{ ok: boolean, method: DotfileLinkMethod | null, fallbackReason?: string | null, error?: string, warning?: string }}
  * @feature config-writes
  * @boundary Creates parent directories and replaces an allowlisted host target with a link or copy, setting the original aside first.
  */
@@ -3605,7 +3659,9 @@ function applyCrossPlatformLink(entry, env, opts = {}) {
   const discardStage = () => {
     try {
       removeExistingTarget(stagePath, env);
-    } catch {}
+    } catch {
+      // Best-effort removal of this call's own hidden stage entry on a path that already failed.
+    }
   };
 
   const staged = createLinkAt(stagePath, entry, env, opts);
@@ -3650,7 +3706,15 @@ function applyCrossPlatformLink(entry, env, opts = {}) {
   }
   try {
     removeExistingTarget(origPath, env);
-  } catch {}
+  } catch (err) {
+    // The link is in place; an original that cannot be removed is reported, never hidden (#557).
+    if (!isMissingPathError(err)) {
+      return {
+        ...staged,
+        warning: `The replaced original could not be removed and is kept at ${origPath} (${err?.code || err?.message || String(err)}).`,
+      };
+    }
+  }
   return staged;
 }
 
@@ -4444,6 +4508,7 @@ function linkDotfilesUnlocked(sourceDir, opts = {}) {
       action: item.action,
       method: res.method,
       fallbackReason: res.fallbackReason || null,
+      ...(res.warning ? { warning: res.warning } : {}),
     });
   }
 
@@ -4613,7 +4678,14 @@ function unlinkDotfilesUnlocked(opts = {}) {
         let linkText = null;
         try {
           linkText = String(env.fsOps.readlinkSync(rec.targetPath)).replace(/^\\\\\?\\/, '');
-        } catch {}
+        } catch (err) {
+          // ENOENT: the link vanished after the lstat, so ownership stays unproven (unmanaged below).
+          // Any other error keeps the ownership record for a retry instead of calling it unmanaged.
+          if (!isMissingPathError(err)) {
+            skipped.push({ repoKey, targetPath: rec.targetPath, reason: 'uninspectable' });
+            continue;
+          }
+        }
         if (linkText) {
           const linkAbs = path.resolve(path.dirname(rec.targetPath), linkText);
           managed =
@@ -4800,7 +4872,10 @@ function resolveWslExePath(opts = {}) {
     const candidate = `${root}\\${dir}\\wsl.exe`;
     try {
       if (fsOps.statSync(candidate).isFile()) return candidate;
-    } catch {}
+    } catch {
+      // Absent (`Sysnative` does not exist for a 64-bit process) or unreadable: try the next
+      // candidate. Callers fail closed with WSL_EXE_UNRESOLVED when none resolves; nothing is spawned.
+    }
   }
   return null;
 }
@@ -5138,7 +5213,9 @@ function execWithStdin(cmd, args, input, opts = {}) {
     const kill = () => {
       try {
         child?.kill();
-      } catch {}
+      } catch {
+        // best-effort: the child already exited; the abort/timeout result is reported either way
+      }
     };
     function onAbort() {
       kill();
@@ -5210,7 +5287,10 @@ async function writeWslDotfile(distroName, request, opts = {}) {
   try {
     const stdout = String(res?.stdout || '');
     parsed = JSON.parse(stdout.slice(stdout.lastIndexOf('{"ok"')));
-  } catch {}
+  } catch (err) {
+    // Unframed or truncated output is reported as a failed write below; nothing else is expected here.
+    if (!(err instanceof SyntaxError)) throw err;
+  }
   if (!res || res.code !== 0 || !parsed || parsed.ok !== true) {
     const detail = parsed?.error || res?.error || String(res?.stderr || '').trim() || 'WSL write failed';
     return { ok: false, backupPath: null, error: cleanWslError(detail) };
